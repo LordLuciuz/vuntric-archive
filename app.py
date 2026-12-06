@@ -172,6 +172,26 @@ def render_home(snapshot, language):
     cols[1].metric("Foundation articles", len(foundations))
     cols[2].metric("Semantic categories", len(snapshot["categories"]))
 
+    st.subheader("Archive health")
+    st.caption("Jump directly to entries that need review, or inspect the established vocabulary.")
+    health_cols = st.columns(4)
+    established = sum(x["status"] == "established" for x in language_entries)
+    drafts = sum(x["status"] == "draft" for x in language_entries)
+    uncategorized = sum(not x["category_ids"] for x in language_entries)
+    missing_definitions = sum(not x["definition"].strip() for x in language_entries)
+    if health_cols[0].button(f"Established · {established}", use_container_width=True):
+        go("Dictionary", word_class="all", category="all", query="",
+           status="established", completeness="all")
+    if health_cols[1].button(f"Draft · {drafts}", use_container_width=True):
+        go("Dictionary", word_class="all", category="all", query="",
+           status="draft", completeness="all")
+    if health_cols[2].button(f"Uncategorized · {uncategorized}", use_container_width=True):
+        go("Dictionary", word_class="all", category="__uncategorized__", query="",
+           status="all", completeness="all")
+    if health_cols[3].button(f"Missing definitions · {missing_definitions}", use_container_width=True):
+        go("Dictionary", word_class="all", category="all", query="",
+           status="all", completeness="missing_definition")
+
     st.subheader("Search the archive")
     query = st.text_input("Search across words, meanings, categories and foundation articles",
                           placeholder="e.g. river, weapons, morphology...", label_visibility="collapsed")
@@ -269,14 +289,23 @@ def render_foundations(snapshot, language):
                                   format_func=lambda x:next(a["title"] for a in articles if a["id"]==x),
                                   key="foundation_pick")
         chosen = next(x for x in articles if x["id"]==chosen_id)
+        remember_recent("foundation", chosen["id"], chosen["title"], language["id"])
         read_tab, edit_tab = st.tabs(["📖 Read article", "✏️ Edit article"])
         with read_tab:
             with st.container(border=True):
                 if chosen["content"].strip():
+                    outline, anchored_content = foundation_outline(chosen["content"])
+                    if outline:
+                        with st.expander("Contents", expanded=True):
+                            minimum_level = min(level for level, _, _ in outline)
+                            for level, heading, anchor in outline:
+                                indent = "&nbsp;" * 4 * (level - minimum_level)
+                                st.markdown(f'{indent}• [{heading}](#{anchor})', unsafe_allow_html=True)
+                        st.divider()
                     # Preserve any heading already supplied in the article itself.
                     if not chosen["content"].lstrip().startswith("#"):
                         st.subheader(chosen["title"])
-                    st.markdown(chosen["content"])
+                    st.markdown(anchored_content, unsafe_allow_html=True)
                 else:
                     st.subheader(chosen["title"])
                     st.info("No content documented yet. Open the Edit article tab to add it.")
