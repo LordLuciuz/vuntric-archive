@@ -25,6 +25,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Validate Python source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile app.py storage.py archive_updater.py tools/build_release.py
+          if [[ -d modules ]]; then
+            python -m compileall -q modules
+          fi
       - name: Create package if version not yet published
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

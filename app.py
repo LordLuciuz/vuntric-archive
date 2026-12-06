@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 
 import streamlit as st
@@ -30,7 +31,7 @@ if "page" not in st.session_state:
     st.session_state.page = "Home"
 
 
-def go(page, word_class=None, category=None, query=None):
+def go(page, word_class=None, category=None, query=None, status=None, completeness=None):
     st.session_state.page = page
     if word_class is not None:
         st.session_state.dict_class = word_class
@@ -38,6 +39,10 @@ def go(page, word_class=None, category=None, query=None):
         st.session_state.dict_category = category
     if query is not None:
         st.session_state.dict_query = query
+    if status is not None:
+        st.session_state.dict_status = status
+    if completeness is not None:
+        st.session_state.dict_completeness = completeness
     st.rerun()
 
 
@@ -59,7 +64,40 @@ def counts_snapshot():
     return db.snapshot()
 
 
-def sidebar(languages):
+def remember_recent(kind, ident, label, language_id):
+    """Keep a small session-only history without adding preference data to SQLite."""
+    item = {"kind": kind, "id": ident, "label": label, "language_id": language_id}
+    recent = [x for x in st.session_state.get("recent_items", [])
+              if not (x.get("kind") == kind and x.get("id") == ident)]
+    st.session_state.recent_items = [item] + recent[:5]
+
+
+def foundation_outline(content):
+    """Return a clickable heading outline plus Markdown with explicit anchor targets."""
+    used = {}
+    outline = []
+    rendered = []
+    for line in content.splitlines():
+        match = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
+        if not match:
+            rendered.append(line)
+            continue
+        level = len(match.group(1))
+        title = match.group(2).strip()
+        plain = re.sub(r"[\*_\[\]`]", "", title)
+        base = re.sub(r"[^\w\s-]", "", plain.casefold(), flags=re.UNICODE)
+        base = re.sub(r"[-\s]+", "-", base).strip("-") or "section"
+        count = used.get(base, 0) + 1
+        used[base] = count
+        anchor = base if count == 1 else f"{base}-{count}"
+        outline.append((level, plain, anchor))
+        rendered.append(f'<span id="{anchor}"></span>')
+        rendered.append(line)
+    return outline, "\n".join(rendered)
+
+
+def sidebar(snapshot):
+    languages = snapshot["languages"]
     st.sidebar.title("📖 Vûntric Archive")
     st.sidebar.caption("Local linguistic database")
     language_ids = [x["id"] for x in languages]
@@ -75,17 +113,48 @@ def sidebar(languages):
         if st.sidebar.button(f"{icon}  {page}", use_container_width=True,
                              type="primary" if st.session_state.page == page else "secondary"):
             go(page)
+    recent = st.session_state.get("recent_items", [])
+    entry_ids = {x["id"] for x in snapshot["entries"]}
+    foundation_ids = {x["id"] for x in snapshot["foundations"]}
+    valid_recent = [x for x in recent
+                    if (x.get("kind") == "entry" and x.get("id") in entry_ids)
+                    or (x.get("kind") == "foundation" and x.get("id") in foundation_ids)]
+    if valid_recent:
+        st.sidebar.divider()
+        st.sidebar.caption("Recent")
+        for item in valid_recent[:6]:
+            icon = "▤" if item["kind"] == "entry" else "◫"
+            if st.sidebar.button(f"{icon}  {item['label']}", key=f"recent_{item['kind']}_{item['id']}",
+                                 use_container_width=True):
+                st.session_state.language_id = item["language_id"]
+                if item["kind"] == "entry":
+                    st.session_state.requested_entry_id = item["id"]
+                    st.session_state.dict_class = "all"
+                    st.session_state.dict_category = "all"
+                    st.session_state.dict_status = "all"
+                    st.session_state.dict_completeness = "all"
+                    st.session_state.dict_query = ""
+                    st.session_state.page = "Dictionary"
+                else:
+                    st.session_state.foundation_pick = item["id"]
+                    st.session_state.page = "Language Foundations"
+                st.rerun()
     st.sidebar.divider()
     st.sidebar.caption(f"Database revision: {db.revision()}")
     st.sidebar.caption("Stored locally • no internet required")
 
 
-def category_selector(categories, key, multiple=False, allow_all=False, label="Semantic categories"):
+def category_selector(categories, key, multiple=False, allow_all=False, allow_uncategorized=False,
+                      label="Semantic categories"):
     paths = db.category_path_map(categories)
     choices = [x["id"] for x in sorted(categories, key=lambda c: paths[c["id"]].casefold())]
+    if allow_uncategorized:
+        choices = ["__uncategorized__"] + choices
     if allow_all:
         choices = ["all"] + choices
-    fmt = lambda ident: "All categories" if ident == "all" else paths.get(ident, ident)
+    fmt = lambda ident: ("All categories" if ident == "all"
+                         else "Uncategorized" if ident == "__uncategorized__"
+                         else paths.get(ident, ident))
     if multiple:
         return st.multiselect(label, choices, format_func=fmt, key=key)
     if st.session_state.get(key) not in choices:
@@ -103,6 +172,26 @@ def render_home(snapshot, language):
     cols[1].metric("Foundation articles", len(foundations))
     cols[2].metric("Semantic categories", len(snapshot["categories"]))
 
+    st.subheader("Archive health")
+    st.caption("Jump directly to entries that need review, or inspect the established vocabulary.")
+    health_cols = st.columns(4)
+    established = sum(x["status"] == "established" for x in language_entries)
+    drafts = sum(x["status"] == "draft" for x in language_entries)
+    uncategorized = sum(not x["category_ids"] for x in language_entries)
+    missing_definitions = sum(not x["definition"].strip() for x in language_entries)
+    if health_cols[0].button(f"Established · {established}", use_container_width=True):
+        go("Dictionary", word_class="all", category="all", query="",
+           status="established", completeness="all")
+    if health_cols[1].button(f"Draft · {drafts}", use_container_width=True):
+        go("Dictionary", word_class="all", category="all", query="",
+           status="draft", completeness="all")
+    if health_cols[2].button(f"Uncategorized · {uncategorized}", use_container_width=True):
+        go("Dictionary", word_class="all", category="__uncategorized__", query="",
+           status="all", completeness="all")
+    if health_cols[3].button(f"Missing definitions · {missing_definitions}", use_container_width=True):
+        go("Dictionary", word_class="all", category="all", query="",
+           status="all", completeness="missing_definition")
+
     st.subheader("Search the archive")
     query = st.text_input("Search across words, meanings, categories and foundation articles",
                           placeholder="e.g. river, weapons, morphology...", label_visibility="collapsed")
@@ -117,13 +206,13 @@ def render_home(snapshot, language):
         for entry in matches[:12]:
             if st.button(f"{entry['lemma']} — {entry['gloss'] or entry['definition'][:60] or 'No definition'}", key="search_"+entry["id"], use_container_width=True):
                 st.session_state.open_entry = entry["id"]
-                go("Dictionary", query=entry["lemma"])
+                go("Dictionary", word_class="all", category="all", query=entry["lemma"], status="all", completeness="all")
         for word_class in matching_classes[:8]:
             if st.button("Word class: " + word_class["name"], key="wc_" + word_class["id"]):
-                go("Dictionary", word_class=word_class["id"], category="all", query="")
+                go("Dictionary", word_class=word_class["id"], category="all", query="", status="all", completeness="all")
         for category in matching_categories[:8]:
             if st.button("Category: " + category["name"], key="cat_" + category["id"]):
-                go("Dictionary", word_class="all", category=category["id"], query="")
+                go("Dictionary", word_class="all", category=category["id"], query="", status="all", completeness="all")
         for article in matching_foundations[:8]:
             if st.button("Foundation: " + article["title"], key="found_" + article["id"]):
                 st.session_state.foundation_pick = article["id"]
@@ -166,7 +255,7 @@ def render_home(snapshot, language):
             with col:
                 count = sum(x["word_class_id"] == word_class["id"] for x in language_entries)
                 if st.button(f"{word_class['name']}  ·  {count}", key="class_card_"+word_class["id"], use_container_width=True):
-                    go("Dictionary", word_class=word_class["id"], category="all", query="")
+                    go("Dictionary", word_class=word_class["id"], category="all", query="", status="all", completeness="all")
 
     st.subheader("III. Browse Semantic Categories")
     st.caption("Words can belong to several subject categories without being duplicated.")
@@ -177,10 +266,10 @@ def render_home(snapshot, language):
     for root in sorted(children.get(None, []), key=lambda x:x["sort_order"]):
         with st.expander(root["name"]):
             if st.button("Browse all " + root["name"], key="browse_"+root["id"]):
-                go("Dictionary", word_class="all", category=root["id"], query="")
+                go("Dictionary", word_class="all", category=root["id"], query="", status="all", completeness="all")
             for child in sorted(children.get(root["id"], []), key=lambda x:x["sort_order"]):
                 if st.button("↳ " + child["name"], key="browse_"+child["id"]):
-                    go("Dictionary", word_class="all", category=child["id"], query="")
+                    go("Dictionary", word_class="all", category=child["id"], query="", status="all", completeness="all")
 
 
 def render_foundations(snapshot, language):
@@ -200,14 +289,23 @@ def render_foundations(snapshot, language):
                                   format_func=lambda x:next(a["title"] for a in articles if a["id"]==x),
                                   key="foundation_pick")
         chosen = next(x for x in articles if x["id"]==chosen_id)
+        remember_recent("foundation", chosen["id"], chosen["title"], language["id"])
         read_tab, edit_tab = st.tabs(["📖 Read article", "✏️ Edit article"])
         with read_tab:
             with st.container(border=True):
                 if chosen["content"].strip():
+                    outline, anchored_content = foundation_outline(chosen["content"])
+                    if outline:
+                        with st.expander("Contents", expanded=True):
+                            minimum_level = min(level for level, _, _ in outline)
+                            for level, heading, anchor in outline:
+                                indent = "&nbsp;" * 4 * (level - minimum_level)
+                                st.markdown(f'{indent}• [{heading}](#{anchor})', unsafe_allow_html=True)
+                        st.divider()
                     # Preserve any heading already supplied in the article itself.
                     if not chosen["content"].lstrip().startswith("#"):
                         st.subheader(chosen["title"])
-                    st.markdown(chosen["content"])
+                    st.markdown(anchored_content, unsafe_allow_html=True)
                 else:
                     st.subheader(chosen["title"])
                     st.info("No content documented yet. Open the Edit article tab to add it.")
@@ -374,7 +472,7 @@ def render_dictionary(snapshot, language):
     class_labels = {x["id"]:x["name"] for x in classes}
     categories = snapshot["categories"]
     category_names = db.category_path_map(categories)
-    col1, col2, col3 = st.columns([2, 2, 1])
+    col1, col2, col3, col4 = st.columns([2, 2, 1, 1.4])
     with col1:
         class_ids = ["all"] + [x["id"] for x in classes]
         if st.session_state.get("dict_class") not in class_ids:
@@ -382,42 +480,66 @@ def render_dictionary(snapshot, language):
         chosen_class = st.selectbox("Word class", class_ids,
                                     format_func=lambda x:"All word classes" if x=="all" else class_labels[x], key="dict_class")
     with col2:
-        chosen_category = category_selector(categories,"dict_category",allow_all=True)
+        chosen_category = category_selector(categories, "dict_category", allow_all=True,
+                                            allow_uncategorized=True)
     with col3:
         status = st.selectbox("Status", ["all","draft","established","obsolete"],
-                             format_func=lambda x:x.capitalize() if x!="all" else "All statuses")
+                              format_func=lambda x:x.capitalize() if x!="all" else "All statuses",
+                              key="dict_status")
+    with col4:
+        completeness = st.selectbox("Completeness", ["all", "missing_definition"],
+                                    format_func=lambda x: "All entries" if x == "all" else "Missing definition",
+                                    key="dict_completeness")
     search = st.text_input("Search dictionary", placeholder="Word, gloss, meaning, etymology...",key="dict_query")
     if chosen_class != "all":
         entries = [x for x in entries if x["word_class_id"] == chosen_class]
-    if chosen_category != "all":
+    if chosen_category == "__uncategorized__":
+        entries = [x for x in entries if not x["category_ids"]]
+    elif chosen_category != "all":
         target_ids = category_descendants(chosen_category,categories)
         entries = [x for x in entries if target_ids.intersection(x["category_ids"])]
     if status != "all":
         entries = [x for x in entries if x["status"] == status]
+    if completeness == "missing_definition":
+        entries = [x for x in entries if not x["definition"].strip()]
     if search.strip():
         term = search.casefold().strip()
         entries = [x for x in entries if term in " ".join([x["lemma"],x["gloss"],x["definition"],x["ipa"],x["morphology"],x["etymology"],x["notes"]]).casefold()]
-    st.caption(f"{len(entries)} matching entries")
+    entries.sort(key=lambda x: (x["lemma"].casefold(), x["id"]))
+    st.caption(f"{len(entries)} matching entries · select a row to open it")
     if entries:
+        visible_entries = entries[:5000]
+        current_id = st.session_state.get("open_entry")
+        if len(entries) > 5000 and current_id and current_id not in {x["id"] for x in visible_entries}:
+            current = next((x for x in entries if x["id"] == current_id), None)
+            if current:
+                visible_entries[-1] = current
         visible = [{"Lemma":x["lemma"], "Meaning":x["gloss"],
                     "Class":class_labels.get(x["word_class_id"],""),
                     "Categories":", ".join(category_names.get(cat,cat).split(" › ")[-1]
                                            for cat in x["category_ids"])}
-                   for x in entries[:5000]]
-        if any(x["status"] != "established" for x in entries[:5000]):
-            for row, record in zip(visible, entries[:5000]):
+                   for x in visible_entries]
+        if any(x["status"] != "established" for x in visible_entries):
+            for row, record in zip(visible, visible_entries):
                 row["Status"] = (record["status"].capitalize()
                                  if record["status"] != "established" else "")
-        st.dataframe(visible, use_container_width=True, hide_index=True, height=min(340,70+len(visible)*36))
+        table_key = f"dictionary_table::{chosen_class}::{chosen_category}::{status}::{completeness}::{search}"
+        table_event = st.dataframe(visible, use_container_width=True, hide_index=True,
+                                   height=min(340,70+len(visible)*36),
+                                   on_select="rerun", selection_mode="single-row", key=table_key)
         if len(entries)>5000:
-            st.info("Displaying the first 5,000 matching entries. Narrow your search for more.")
-        options = [x["id"] for x in entries]
-        if st.session_state.get("open_entry") not in options:
-            st.session_state.open_entry = options[0]
-        chosen_id = st.selectbox("Open dictionary entry", options,
-                                  format_func=lambda x: next(a["lemma"]+" — "+(a["gloss"] or "no gloss") for a in entries if a["id"]==x),
-                                  key="open_entry")
-        selected = next(x for x in entries if x["id"]==chosen_id)
+            st.info("Displaying 5,000 matching entries. Narrow your search for more.")
+        options = [x["id"] for x in visible_entries]
+        chosen_id = current_id if current_id in options else options[0]
+        if table_event.selection.rows:
+            row_index = table_event.selection.rows[0]
+            if 0 <= row_index < len(visible_entries):
+                chosen_id = visible_entries[row_index]["id"]
+                st.session_state.open_entry = chosen_id
+        else:
+            st.session_state.open_entry = chosen_id
+        selected = next(x for x in visible_entries if x["id"]==chosen_id)
+        remember_recent("entry", selected["id"], selected["lemma"], language["id"])
         read_tab, edit_tab = st.tabs(["📖 Read entry", "✏️ Edit entry"])
         with read_tab:
             with st.container(border=True):
@@ -568,33 +690,38 @@ def render_category_words(entries, classes, labels, category_id, categories):
         return
 
     class_labels = {x["id"]: x["name"] for x in classes}
+    visible_entries = shown[:5000]
     rows = [{"Word": e["lemma"], "Meaning": e["gloss"],
              "Word class": class_labels.get(e["word_class_id"], "Unclassified")}
-            for e in shown[:5000]]
-    if any(e["status"] != "established" for e in shown[:5000]):
-        for row, record in zip(rows, shown[:5000]):
+            for e in visible_entries]
+    if any(e["status"] != "established" for e in visible_entries):
+        for row, record in zip(rows, visible_entries):
             row["Status"] = (record["status"].capitalize()
                              if record["status"] != "established" else "")
-    st.dataframe(rows, use_container_width=True, hide_index=True,
-                 height=min(380, 70 + len(rows) * 36))
+    table_key = (f"category_word_table::{st.session_state.get('categories_class_id') or 'all'}::"
+                 f"{category_id}::{status}::{search}")
+    table_event = st.dataframe(rows, use_container_width=True, hide_index=True,
+                               height=min(380, 70 + len(rows) * 36),
+                               on_select="rerun", selection_mode="single-row", key=table_key)
     if len(shown) > 5000:
         st.caption("Showing the first 5,000 entries. Use search to narrow the list.")
-    choices = [e["id"] for e in shown]
-    if st.session_state.get("category_open_entry") not in choices:
-        st.session_state.category_open_entry = choices[0]
-    chosen_id = st.selectbox("Read a dictionary entry", choices,
-                             format_func=lambda ident: next(
-                                 e["lemma"] + " — " + (e["gloss"] or "No gloss")
-                                 for e in shown if e["id"] == ident),
-                             key="category_open_entry")
-    selected = next(e for e in shown if e["id"] == chosen_id)
+    choices = [e["id"] for e in visible_entries]
+    chosen_id = (st.session_state.get("category_open_entry")
+                 if st.session_state.get("category_open_entry") in choices else choices[0])
+    if table_event.selection.rows:
+        row_index = table_event.selection.rows[0]
+        if 0 <= row_index < len(visible_entries):
+            chosen_id = visible_entries[row_index]["id"]
+    st.session_state.category_open_entry = chosen_id
+    selected = next(e for e in visible_entries if e["id"] == chosen_id)
+    remember_recent("entry", selected["id"], selected["lemma"], selected["language_id"])
     with st.container(border=True):
         render_entry_readonly(selected,
                               class_labels.get(selected["word_class_id"], "Unclassified"),
                               labels)
         if st.button("Open in Dictionary / Edit entry", key="category_edit_" + chosen_id):
             st.session_state.requested_entry_id = chosen_id
-            go("Dictionary", word_class=selected["word_class_id"], category="all", query="")
+            go("Dictionary", word_class=selected["word_class_id"], category="all", query="", status="all", completeness="all")
 
 
 def render_category_manager(categories, labels):
@@ -691,7 +818,7 @@ def render_categories(snapshot, language):
                 for e in matching_entries[:15]:
                     if st.button(e["lemma"] + " — " + (e["gloss"] or "No gloss"), key="entry_search_" + e["id"]):
                         st.session_state.requested_entry_id = e["id"]
-                        go("Dictionary", word_class=e["word_class_id"], category="all", query="")
+                        go("Dictionary", word_class=e["word_class_id"], category="all", query="", status="all", completeness="all")
             if not matching_categories and not matching_entries:
                 st.info("No matching subjects or words.")
         st.divider()
@@ -949,7 +1076,7 @@ snapshot = counts_snapshot()
 requested_lang = st.session_state.pop("requested_language_id", None)
 if requested_lang:
     st.session_state.language_id = requested_lang
-sidebar(snapshot["languages"])
+sidebar(snapshot)
 language = next(x for x in snapshot["languages"] if x["id"]==st.session_state.language_id)
 page = st.session_state.page
 if page == "Home":
