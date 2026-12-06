@@ -206,13 +206,13 @@ def render_home(snapshot, language):
         for entry in matches[:12]:
             if st.button(f"{entry['lemma']} — {entry['gloss'] or entry['definition'][:60] or 'No definition'}", key="search_"+entry["id"], use_container_width=True):
                 st.session_state.open_entry = entry["id"]
-                go("Dictionary", query=entry["lemma"])
+                go("Dictionary", word_class="all", category="all", query=entry["lemma"], status="all", completeness="all")
         for word_class in matching_classes[:8]:
             if st.button("Word class: " + word_class["name"], key="wc_" + word_class["id"]):
-                go("Dictionary", word_class=word_class["id"], category="all", query="")
+                go("Dictionary", word_class=word_class["id"], category="all", query="", status="all", completeness="all")
         for category in matching_categories[:8]:
             if st.button("Category: " + category["name"], key="cat_" + category["id"]):
-                go("Dictionary", word_class="all", category=category["id"], query="")
+                go("Dictionary", word_class="all", category=category["id"], query="", status="all", completeness="all")
         for article in matching_foundations[:8]:
             if st.button("Foundation: " + article["title"], key="found_" + article["id"]):
                 st.session_state.foundation_pick = article["id"]
@@ -255,7 +255,7 @@ def render_home(snapshot, language):
             with col:
                 count = sum(x["word_class_id"] == word_class["id"] for x in language_entries)
                 if st.button(f"{word_class['name']}  ·  {count}", key="class_card_"+word_class["id"], use_container_width=True):
-                    go("Dictionary", word_class=word_class["id"], category="all", query="")
+                    go("Dictionary", word_class=word_class["id"], category="all", query="", status="all", completeness="all")
 
     st.subheader("III. Browse Semantic Categories")
     st.caption("Words can belong to several subject categories without being duplicated.")
@@ -266,10 +266,10 @@ def render_home(snapshot, language):
     for root in sorted(children.get(None, []), key=lambda x:x["sort_order"]):
         with st.expander(root["name"]):
             if st.button("Browse all " + root["name"], key="browse_"+root["id"]):
-                go("Dictionary", word_class="all", category=root["id"], query="")
+                go("Dictionary", word_class="all", category=root["id"], query="", status="all", completeness="all")
             for child in sorted(children.get(root["id"], []), key=lambda x:x["sort_order"]):
                 if st.button("↳ " + child["name"], key="browse_"+child["id"]):
-                    go("Dictionary", word_class="all", category=child["id"], query="")
+                    go("Dictionary", word_class="all", category=child["id"], query="", status="all", completeness="all")
 
 
 def render_foundations(snapshot, language):
@@ -721,7 +721,7 @@ def render_category_words(entries, classes, labels, category_id, categories):
                               labels)
         if st.button("Open in Dictionary / Edit entry", key="category_edit_" + chosen_id):
             st.session_state.requested_entry_id = chosen_id
-            go("Dictionary", word_class=selected["word_class_id"], category="all", query="")
+            go("Dictionary", word_class=selected["word_class_id"], category="all", query="", status="all", completeness="all")
 
 
 def render_category_manager(categories, labels):
@@ -818,7 +818,7 @@ def render_categories(snapshot, language):
                 for e in matching_entries[:15]:
                     if st.button(e["lemma"] + " — " + (e["gloss"] or "No gloss"), key="entry_search_" + e["id"]):
                         st.session_state.requested_entry_id = e["id"]
-                        go("Dictionary", word_class=e["word_class_id"], category="all", query="")
+                        go("Dictionary", word_class=e["word_class_id"], category="all", query="", status="all", completeness="all")
             if not matching_categories and not matching_entries:
                 st.info("No matching subjects or words.")
         st.divider()
