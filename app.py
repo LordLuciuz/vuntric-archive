@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 
 import streamlit as st
@@ -30,7 +31,7 @@ if "page" not in st.session_state:
     st.session_state.page = "Home"
 
 
-def go(page, word_class=None, category=None, query=None):
+def go(page, word_class=None, category=None, query=None, status=None, completeness=None):
     st.session_state.page = page
     if word_class is not None:
         st.session_state.dict_class = word_class
@@ -38,6 +39,10 @@ def go(page, word_class=None, category=None, query=None):
         st.session_state.dict_category = category
     if query is not None:
         st.session_state.dict_query = query
+    if status is not None:
+        st.session_state.dict_status = status
+    if completeness is not None:
+        st.session_state.dict_completeness = completeness
     st.rerun()
 
 
@@ -59,7 +64,40 @@ def counts_snapshot():
     return db.snapshot()
 
 
-def sidebar(languages):
+def remember_recent(kind, ident, label, language_id):
+    """Keep a small session-only history without adding preference data to SQLite."""
+    item = {"kind": kind, "id": ident, "label": label, "language_id": language_id}
+    recent = [x for x in st.session_state.get("recent_items", [])
+              if not (x.get("kind") == kind and x.get("id") == ident)]
+    st.session_state.recent_items = [item] + recent[:5]
+
+
+def foundation_outline(content):
+    """Return a clickable heading outline plus Markdown with explicit anchor targets."""
+    used = {}
+    outline = []
+    rendered = []
+    for line in content.splitlines():
+        match = re.match(r"^(#{1,6})\\s+(.+?)\\s*#*\\s*$", line)
+        if not match:
+            rendered.append(line)
+            continue
+        level = len(match.group(1))
+        title = match.group(2).strip()
+        plain = re.sub(r"[\\*_\\[\\]`]", "", title)
+        base = re.sub(r"[^\\w\\s-]", "", plain.casefold(), flags=re.UNICODE)
+        base = re.sub(r"[-\\s]+", "-", base).strip("-") or "section"
+        count = used.get(base, 0) + 1
+        used[base] = count
+        anchor = base if count == 1 else f"{base}-{count}"
+        outline.append((level, plain, anchor))
+        rendered.append(f'<span id="{anchor}"></span>')
+        rendered.append(line)
+    return outline, "\n".join(rendered)
+
+
+def sidebar(snapshot):
+    languages = snapshot["languages"]
     st.sidebar.title("📖 Vûntric Archive")
     st.sidebar.caption("Local linguistic database")
     language_ids = [x["id"] for x in languages]
@@ -75,17 +113,48 @@ def sidebar(languages):
         if st.sidebar.button(f"{icon}  {page}", use_container_width=True,
                              type="primary" if st.session_state.page == page else "secondary"):
             go(page)
+    recent = st.session_state.get("recent_items", [])
+    entry_ids = {x["id"] for x in snapshot["entries"]}
+    foundation_ids = {x["id"] for x in snapshot["foundations"]}
+    valid_recent = [x for x in recent
+                    if (x.get("kind") == "entry" and x.get("id") in entry_ids)
+                    or (x.get("kind") == "foundation" and x.get("id") in foundation_ids)]
+    if valid_recent:
+        st.sidebar.divider()
+        st.sidebar.caption("Recent")
+        for item in valid_recent[:6]:
+            icon = "▤" if item["kind"] == "entry" else "◫"
+            if st.sidebar.button(f"{icon}  {item['label']}", key=f"recent_{item['kind']}_{item['id']}",
+                                 use_container_width=True):
+                st.session_state.language_id = item["language_id"]
+                if item["kind"] == "entry":
+                    st.session_state.requested_entry_id = item["id"]
+                    st.session_state.dict_class = "all"
+                    st.session_state.dict_category = "all"
+                    st.session_state.dict_status = "all"
+                    st.session_state.dict_completeness = "all"
+                    st.session_state.dict_query = ""
+                    st.session_state.page = "Dictionary"
+                else:
+                    st.session_state.foundation_pick = item["id"]
+                    st.session_state.page = "Language Foundations"
+                st.rerun()
     st.sidebar.divider()
     st.sidebar.caption(f"Database revision: {db.revision()}")
     st.sidebar.caption("Stored locally • no internet required")
 
 
-def category_selector(categories, key, multiple=False, allow_all=False, label="Semantic categories"):
+def category_selector(categories, key, multiple=False, allow_all=False, allow_uncategorized=False,
+                      label="Semantic categories"):
     paths = db.category_path_map(categories)
     choices = [x["id"] for x in sorted(categories, key=lambda c: paths[c["id"]].casefold())]
+    if allow_uncategorized:
+        choices = ["__uncategorized__"] + choices
     if allow_all:
         choices = ["all"] + choices
-    fmt = lambda ident: "All categories" if ident == "all" else paths.get(ident, ident)
+    fmt = lambda ident: ("All categories" if ident == "all"
+                         else "Uncategorized" if ident == "__uncategorized__"
+                         else paths.get(ident, ident))
     if multiple:
         return st.multiselect(label, choices, format_func=fmt, key=key)
     if st.session_state.get(key) not in choices:
