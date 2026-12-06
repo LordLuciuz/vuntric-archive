@@ -78,15 +78,15 @@ def foundation_outline(content):
     outline = []
     rendered = []
     for line in content.splitlines():
-        match = re.match(r"^(#{1,6})\\s+(.+?)\\s*#*\\s*$", line)
+        match = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
         if not match:
             rendered.append(line)
             continue
         level = len(match.group(1))
         title = match.group(2).strip()
-        plain = re.sub(r"[\\*_\\[\\]`]", "", title)
-        base = re.sub(r"[^\\w\\s-]", "", plain.casefold(), flags=re.UNICODE)
-        base = re.sub(r"[-\\s]+", "-", base).strip("-") or "section"
+        plain = re.sub(r"[\*_\[\]`]", "", title)
+        base = re.sub(r"[^\w\s-]", "", plain.casefold(), flags=re.UNICODE)
+        base = re.sub(r"[-\s]+", "-", base).strip("-") or "section"
         count = used.get(base, 0) + 1
         used[base] = count
         anchor = base if count == 1 else f"{base}-{count}"
@@ -472,7 +472,7 @@ def render_dictionary(snapshot, language):
     class_labels = {x["id"]:x["name"] for x in classes}
     categories = snapshot["categories"]
     category_names = db.category_path_map(categories)
-    col1, col2, col3 = st.columns([2, 2, 1])
+    col1, col2, col3, col4 = st.columns([2, 2, 1, 1.4])
     with col1:
         class_ids = ["all"] + [x["id"] for x in classes]
         if st.session_state.get("dict_class") not in class_ids:
@@ -480,42 +480,66 @@ def render_dictionary(snapshot, language):
         chosen_class = st.selectbox("Word class", class_ids,
                                     format_func=lambda x:"All word classes" if x=="all" else class_labels[x], key="dict_class")
     with col2:
-        chosen_category = category_selector(categories,"dict_category",allow_all=True)
+        chosen_category = category_selector(categories, "dict_category", allow_all=True,
+                                            allow_uncategorized=True)
     with col3:
         status = st.selectbox("Status", ["all","draft","established","obsolete"],
-                             format_func=lambda x:x.capitalize() if x!="all" else "All statuses")
+                              format_func=lambda x:x.capitalize() if x!="all" else "All statuses",
+                              key="dict_status")
+    with col4:
+        completeness = st.selectbox("Completeness", ["all", "missing_definition"],
+                                    format_func=lambda x: "All entries" if x == "all" else "Missing definition",
+                                    key="dict_completeness")
     search = st.text_input("Search dictionary", placeholder="Word, gloss, meaning, etymology...",key="dict_query")
     if chosen_class != "all":
         entries = [x for x in entries if x["word_class_id"] == chosen_class]
-    if chosen_category != "all":
+    if chosen_category == "__uncategorized__":
+        entries = [x for x in entries if not x["category_ids"]]
+    elif chosen_category != "all":
         target_ids = category_descendants(chosen_category,categories)
         entries = [x for x in entries if target_ids.intersection(x["category_ids"])]
     if status != "all":
         entries = [x for x in entries if x["status"] == status]
+    if completeness == "missing_definition":
+        entries = [x for x in entries if not x["definition"].strip()]
     if search.strip():
         term = search.casefold().strip()
         entries = [x for x in entries if term in " ".join([x["lemma"],x["gloss"],x["definition"],x["ipa"],x["morphology"],x["etymology"],x["notes"]]).casefold()]
-    st.caption(f"{len(entries)} matching entries")
+    entries.sort(key=lambda x: (x["lemma"].casefold(), x["id"]))
+    st.caption(f"{len(entries)} matching entries · select a row to open it")
     if entries:
+        visible_entries = entries[:5000]
+        current_id = st.session_state.get("open_entry")
+        if len(entries) > 5000 and current_id and current_id not in {x["id"] for x in visible_entries}:
+            current = next((x for x in entries if x["id"] == current_id), None)
+            if current:
+                visible_entries[-1] = current
         visible = [{"Lemma":x["lemma"], "Meaning":x["gloss"],
                     "Class":class_labels.get(x["word_class_id"],""),
                     "Categories":", ".join(category_names.get(cat,cat).split(" › ")[-1]
                                            for cat in x["category_ids"])}
-                   for x in entries[:5000]]
-        if any(x["status"] != "established" for x in entries[:5000]):
-            for row, record in zip(visible, entries[:5000]):
+                   for x in visible_entries]
+        if any(x["status"] != "established" for x in visible_entries):
+            for row, record in zip(visible, visible_entries):
                 row["Status"] = (record["status"].capitalize()
                                  if record["status"] != "established" else "")
-        st.dataframe(visible, use_container_width=True, hide_index=True, height=min(340,70+len(visible)*36))
+        table_key = f"dictionary_table::{chosen_class}::{chosen_category}::{status}::{completeness}::{search}"
+        table_event = st.dataframe(visible, use_container_width=True, hide_index=True,
+                                   height=min(340,70+len(visible)*36),
+                                   on_select="rerun", selection_mode="single-row", key=table_key)
         if len(entries)>5000:
-            st.info("Displaying the first 5,000 matching entries. Narrow your search for more.")
-        options = [x["id"] for x in entries]
-        if st.session_state.get("open_entry") not in options:
-            st.session_state.open_entry = options[0]
-        chosen_id = st.selectbox("Open dictionary entry", options,
-                                  format_func=lambda x: next(a["lemma"]+" — "+(a["gloss"] or "no gloss") for a in entries if a["id"]==x),
-                                  key="open_entry")
-        selected = next(x for x in entries if x["id"]==chosen_id)
+            st.info("Displaying 5,000 matching entries. Narrow your search for more.")
+        options = [x["id"] for x in visible_entries]
+        chosen_id = current_id if current_id in options else options[0]
+        if table_event.selection.rows:
+            row_index = table_event.selection.rows[0]
+            if 0 <= row_index < len(visible_entries):
+                chosen_id = visible_entries[row_index]["id"]
+                st.session_state.open_entry = chosen_id
+        else:
+            st.session_state.open_entry = chosen_id
+        selected = next(x for x in visible_entries if x["id"]==chosen_id)
+        remember_recent("entry", selected["id"], selected["lemma"], language["id"])
         read_tab, edit_tab = st.tabs(["📖 Read entry", "✏️ Edit entry"])
         with read_tab:
             with st.container(border=True):
