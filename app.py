@@ -690,26 +690,31 @@ def render_category_words(entries, classes, labels, category_id, categories):
         return
 
     class_labels = {x["id"]: x["name"] for x in classes}
+    visible_entries = shown[:5000]
     rows = [{"Word": e["lemma"], "Meaning": e["gloss"],
              "Word class": class_labels.get(e["word_class_id"], "Unclassified")}
-            for e in shown[:5000]]
-    if any(e["status"] != "established" for e in shown[:5000]):
-        for row, record in zip(rows, shown[:5000]):
+            for e in visible_entries]
+    if any(e["status"] != "established" for e in visible_entries):
+        for row, record in zip(rows, visible_entries):
             row["Status"] = (record["status"].capitalize()
                              if record["status"] != "established" else "")
-    st.dataframe(rows, use_container_width=True, hide_index=True,
-                 height=min(380, 70 + len(rows) * 36))
+    table_key = (f"category_word_table::{st.session_state.get('categories_class_id') or 'all'}::"
+                 f"{category_id}::{status}::{search}")
+    table_event = st.dataframe(rows, use_container_width=True, hide_index=True,
+                               height=min(380, 70 + len(rows) * 36),
+                               on_select="rerun", selection_mode="single-row", key=table_key)
     if len(shown) > 5000:
         st.caption("Showing the first 5,000 entries. Use search to narrow the list.")
-    choices = [e["id"] for e in shown]
-    if st.session_state.get("category_open_entry") not in choices:
-        st.session_state.category_open_entry = choices[0]
-    chosen_id = st.selectbox("Read a dictionary entry", choices,
-                             format_func=lambda ident: next(
-                                 e["lemma"] + " — " + (e["gloss"] or "No gloss")
-                                 for e in shown if e["id"] == ident),
-                             key="category_open_entry")
-    selected = next(e for e in shown if e["id"] == chosen_id)
+    choices = [e["id"] for e in visible_entries]
+    chosen_id = (st.session_state.get("category_open_entry")
+                 if st.session_state.get("category_open_entry") in choices else choices[0])
+    if table_event.selection.rows:
+        row_index = table_event.selection.rows[0]
+        if 0 <= row_index < len(visible_entries):
+            chosen_id = visible_entries[row_index]["id"]
+    st.session_state.category_open_entry = chosen_id
+    selected = next(e for e in visible_entries if e["id"] == chosen_id)
+    remember_recent("entry", selected["id"], selected["lemma"], selected["language_id"])
     with st.container(border=True):
         render_entry_readonly(selected,
                               class_labels.get(selected["word_class_id"], "Unclassified"),
@@ -1071,7 +1076,7 @@ snapshot = counts_snapshot()
 requested_lang = st.session_state.pop("requested_language_id", None)
 if requested_lang:
     st.session_state.language_id = requested_lang
-sidebar(snapshot["languages"])
+sidebar(snapshot)
 language = next(x for x in snapshot["languages"] if x["id"]==st.session_state.language_id)
 page = st.session_state.page
 if page == "Home":
