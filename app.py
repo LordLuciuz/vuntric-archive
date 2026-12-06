@@ -808,20 +808,81 @@ def render_languages(snapshot, language):
                         st.error(str(exc))
 
 
+def markdown_snapshot(snapshot):
+    """Compact, readable reference export; JSON remains the lossless backup."""
+    def ordered(records):
+        return sorted(records, key=lambda x: (x.get("sort_order", 0), x.get("name", x.get("title", "")).casefold(), x["id"]))
+
+    def inline(value):
+        return str(value).replace("\\", "\\\\").replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("|", "\\|")
+
+    def code_id(value):
+        return "\x60" + str(value) + "\x60"
+
+    lines = ["# Vûntric Linguistic Archive", "",
+             f"Revision: {snapshot['revision']} | Schema version: {snapshot['schema_version']}", "",
+             "Reference export; use JSON for restoration and update patches.", "",
+             "## Word classes", ""]
+    for record in ordered(snapshot["word_classes"]):
+        lines.append(f"- {inline(record['name'])} — {code_id(record['id'])}")
+    lines.extend(["", "## Categories", ""])
+    categories = {x["id"]: x for x in snapshot["categories"]}
+    for record in ordered(snapshot["categories"]):
+        parent = record.get("parent_id")
+        suffix = f"; parent: {code_id(parent)}" if parent else ""
+        lines.append(f"- {inline(record['name'])} — {code_id(record['id'])}{suffix}")
+
+    for language in ordered(snapshot["languages"]):
+        lid = language["id"]
+        lines.extend(["", f"## {inline(language['name'])}", "", f"Language ID: {code_id(lid)}"])
+        for key in ("stage", "description"):
+            if language.get(key):
+                lines.append(f"- {key.capitalize()}: {language[key]}")
+        lines.extend(["", "### Language Foundations", ""])
+        for article in ordered(x for x in snapshot["foundations"] if x["language_id"] == lid):
+            lines.extend([f"#### {inline(article['title'])}", "", f"ID: {code_id(article['id'])}", ""])
+            if article.get("content"):
+                lines.extend([article["content"], ""])
+        lines.extend(["### Dictionary", ""])
+        entries = [x for x in snapshot["entries"] if x["language_id"] == lid]
+        classes = ordered(snapshot["word_classes"])
+        for cls in classes:
+            words = sorted((x for x in entries if x["word_class_id"] == cls["id"]),
+                           key=lambda x: (x["lemma"].casefold(), x["id"]))
+            if not words:
+                continue
+            lines.extend([f"#### {inline(cls['name'])}", ""])
+            for word in words:
+                gloss = f" — {inline(word['gloss'])}" if word.get("gloss") else ""
+                lines.append(f"- **{inline(word['lemma'])}**{gloss} | {code_id(word['id'])} | {word['status']}")
+                if word.get("category_ids"):
+                    lines.append("  - Categories: " + ", ".join(code_id(x) for x in word["category_ids"]))
+                for key in ("ipa", "definition", "morphology", "etymology", "notes"):
+                    if word.get(key):
+                        value = str(word[key]).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\n    ")
+                        label = "IPA" if key == "ipa" else key.capitalize()
+                        lines.append(f"  - {label}: {value}")
+            lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def render_exchange(snapshot):
     st.title("Import / Export")
-    st.caption("Exchange text-only JSON files with ChatGPT. No API, internet access, or subscription is needed for this local app.")
+    st.caption("Export Markdown for discussion with ChatGPT, and exchange JSON files for updates and backups. No API, internet access, or subscription is needed for this local app.")
     rev = snapshot["revision"]
     st.info(f"Current revision: **{rev}**. AI-generated patches must specify this exact `base_revision`.")
     a,b = st.columns(2)
     with a:
         with st.container(border=True):
             st.subheader("1. Export archive")
-            st.write("Download every language, foundation article, word class, category, and dictionary entry in a structured JSON file.")
-            data = json.dumps(snapshot,ensure_ascii=False,indent=2)
-            st.download_button("Download full JSON snapshot",data=data,
-                               file_name=f"vuntric-archive-revision-{rev}.json",mime="application/json",
+            st.write("Download the full archive as compact Markdown for discussion, or JSON for backups and restoration.")
+            st.download_button("Download Markdown snapshot",data=markdown_snapshot(snapshot).encode("utf-8"),
+                               file_name=f"vuntric-archive-revision-{rev}.md",mime="text/markdown",
                                use_container_width=True,type="primary")
+            data = json.dumps(snapshot,ensure_ascii=False,indent=2)
+            st.download_button("Download full JSON snapshot (backup)",data=data,
+                               file_name=f"vuntric-archive-revision-{rev}.json",mime="application/json",
+                               use_container_width=True)
     with b:
         with st.container(border=True):
             st.subheader("2. Get an update template")
